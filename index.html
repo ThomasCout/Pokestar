@@ -1099,7 +1099,7 @@
     for(const star of toRecalc){
       status.textContent = `Recalcul en cours... (${done + 1}/${toRecalc.length}) ${star.fullName}`;
       try{
-        const { views, langCount } = await lookupWikipedia(star.fullName);
+        const { views, langCount } = await lookupForStar(star);
         const { points } = computePoints(views, langCount, star.fullName);
         const pointsSource = (views || langCount) ? 'wikipedia' : 'default';
         await starsCollection.doc(star.id).update({ points, pointsSource, metricValue: views, langCount: langCount || null });
@@ -1141,7 +1141,7 @@
     for(const star of allStars){
       status.textContent = `Recalcul global... (${done + 1}/${allStars.length}) ${star.fullName} — ${star.ownerPseudo || '?'}`;
       try{
-        const { views, langCount } = await lookupWikipedia(star.fullName);
+        const { views, langCount } = await lookupForStar(star);
         const { points } = computePoints(views, langCount, star.fullName);
         const pointsSource = (views || langCount) ? 'wikipedia' : 'default';
         await starsCollection.doc(star.id).update({ points, pointsSource, metricValue: views, langCount: langCount || null });
@@ -1298,6 +1298,13 @@
     hideManualZone();
   }
 
+  // Recalcul : on n'invente jamais de fiche Wikipédia pour une star qui n'en avait pas.
+  async function lookupForStar(star){
+    if(star.wikiTitle) return lookupWikipedia(star.fullName, star.wikiTitle);
+    if(star.pointsSource === 'wikipedia') return lookupWikipedia(star.fullName);   // anciennes stars, avant les suggestions
+    return { photoUrl:null, views:null, langCount:null };
+  }
+
   async function saveStar(star){
     if(!isConfigured || !currentUser) return;
     await starsCollection.add({
@@ -1309,6 +1316,7 @@
       photoUrl: star.photoUrl || null,
       points: star.points || 0,
       pointsSource: star.pointsSource || null,
+      wikiTitle: star.wikiTitle || null,
       metricValue: star.metricValue || null,
       langCount: star.langCount || null,
       createdAt: firebase.firestore.FieldValue.serverTimestamp()
@@ -1366,19 +1374,21 @@
       return;
     }
 
-    const wiki = await lookupWikipedia(fullName);
+    // Aucune suggestion choisie = pas de fiche Wikipédia : pas de rapprochement automatique avec quelqu'un d'autre
+    const wikiTitle = (selectedWikiPick && normalizeName(selectedWikiPick.name) === normalizeName(fullName)) ? selectedWikiPick.title : null;
+    const wiki = wikiTitle ? await lookupWikipedia(fullName, wikiTitle) : { photoUrl:null, views:null, langCount:null };
     const { views, langCount } = wiki;
     const photoUrl = wiki.photoUrl;
     const { points } = computePoints(views, langCount, fullName);
     const pointsSource = (views || langCount) ? 'wikipedia' : 'default';
 
     if(photoUrl){
-      await saveStar({ fullName, date, description, photoUrl, points, pointsSource, metricValue: views, langCount });
+      await saveStar({ fullName, date, description, photoUrl, points, pointsSource, wikiTitle, metricValue: views, langCount });
       resetForm();
       closeAddModal();
       showToast(`${fullName} a rejoint le Pokédex (${points} pts)`);
     }else{
-      pendingStar = { fullName, date, description, points, pointsSource, metricValue: views, langCount };
+      pendingStar = { fullName, date, description, points, pointsSource, wikiTitle, metricValue: views, langCount };
       pendingPhotoDataUrl = null;
 
       hidePhotoStatus();
@@ -1409,6 +1419,8 @@
       link.textContent = 'Ajouter une photo';
     }
   });
+
+  let selectedWikiPick = null;   // { name, title } : suggestion Wikipédia choisie dans le champ Nom
 
   // ---------- suggestions de stars (Wikipédia + filtre Wikidata « être humain ») ----------
   // Les suggestions sont facultatives : le texte libre reste toujours possible.
@@ -1443,6 +1455,7 @@
     function pick(i){
       if(!items[i]) return;
       input.value = items[i].name;
+      selectedWikiPick = { name: items[i].name, title: items[i].title };
       hide();
     }
 
@@ -1488,7 +1501,7 @@
         seen.add(p.pageid);
         const name = p.title.replace(/\s*\(.*\)\s*$/, '').trim();
         if(photoForName(name)) continue;   // la star secrète n'est jamais proposée : il faut taper son nom en entier
-        candidates.push({ qid, name, desc: p.description || '', photo: p.thumbnail?.source || null });
+        candidates.push({ qid, name, title: p.title, desc: p.description || '', photo: p.thumbnail?.source || null });
       }
 
       const humans = await fetchHumans(candidates.map(c => c.qid));
@@ -1530,16 +1543,21 @@
     });
 
     input.addEventListener('blur', () => { reqId++; clearTimeout(timer); setTimeout(hide, 120); });
-    document.getElementById('addForm').addEventListener('reset', () => { reqId++; clearTimeout(timer); hide(); });
+    document.getElementById('addForm').addEventListener('reset', () => { reqId++; clearTimeout(timer); hide(); selectedWikiPick = null; });
   })();
 
   // ---------- wikipedia (photo + popularité) ----------
-  async function lookupWikipedia(query){
+  // exactTitle : page Wikipédia choisie par l'utilisateur dans les suggestions (aucun rapprochement automatique).
+  // Sans exactTitle, on garde l'ancienne recherche floue (utilisée uniquement pour les anciennes stars au recalcul).
+  async function lookupWikipedia(query, exactTitle = null){
     try{
-      const searchRes = await fetch(`https://fr.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&origin=*`);
-      if(!searchRes.ok) return { photoUrl:null, views:null, langCount:null };
-      const searchData = await searchRes.json();
-      const title = searchData?.query?.search?.[0]?.title;
+      let title = exactTitle;
+      if(!title){
+        const searchRes = await fetch(`https://fr.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&origin=*`);
+        if(!searchRes.ok) return { photoUrl:null, views:null, langCount:null };
+        const searchData = await searchRes.json();
+        title = searchData?.query?.search?.[0]?.title;
+      }
       if(!title) return { photoUrl:null, views:null, langCount:null };
 
       const summaryRes = await fetch(`https://fr.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`);
