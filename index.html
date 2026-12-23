@@ -1647,7 +1647,11 @@
   function photoForName(fullName){
     return PHOTO_STARS[normalizeName(fullName)] || null;
   }
+  // Points imposés pour certaines stars (remplacent le calcul automatique)
+  const FIXED_POINTS = { 'kanoe': 5 };
   function computePoints(views, langCount, fullName){
+    const fixed = FIXED_POINTS[normalizeName(fullName)];
+    if(fixed !== undefined) return { level: levelFromPoints(fixed), points: fixed };
     const pv = pointsFromViews(views);
     const pl = pointsFromLanguages(langCount);
     let points;
