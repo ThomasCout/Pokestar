@@ -511,13 +511,21 @@
       <button type="button" id="savePseudoBtn" class="btn btn-primary btn-sm">Enregistrer le pseudo</button>
     </div>
 
-    <div class="block-label" style="margin-top:22px;">Rattrapage des points</div>
-    <p class="block-sub">Recalcule les points de toutes tes stars avec les derniers critères en date.</p>
-    <button type="button" id="recalcPointsBtn" class="btn btn-ghost btn-sm" style="border:1px solid var(--border);">Recalculer mes stars</button>
-    <p id="recalcStatus" class="block-sub" style="margin-top:8px;" hidden></p>
-
-    <button type="button" id="recalcAllBtn" class="btn btn-ghost btn-sm" style="border:1px solid var(--border); margin-top:8px;">Recalculer les stars de TOUT LE MONDE</button>
-    <p id="recalcAllStatus" class="block-sub" style="margin-top:8px;" hidden></p>
+    <div id="adminBlock" hidden>
+      <div class="block-label" style="margin-top:22px;">Mode admin</div>
+      <div id="adminLocked">
+        <p class="block-sub">Entre ton code pour modifier les points de toutes les stars.</p>
+        <div style="display:flex; gap:8px;">
+          <input id="adminCodeInput" type="password" inputmode="numeric" autocomplete="off" placeholder="Code" class="friend-search-input">
+          <button type="button" id="adminUnlockBtn" class="btn btn-ghost btn-sm" style="border:1px solid var(--border);">Activer</button>
+        </div>
+      </div>
+      <div id="adminUnlocked" hidden>
+        <p class="block-sub">Mode admin activé : tu peux modifier les points de n'importe quelle star (les tiennes et celles de tes amis).</p>
+        <button type="button" id="adminLockBtn" class="btn btn-ghost btn-sm" style="border:1px solid var(--border);">Désactiver</button>
+      </div>
+      <p id="adminError" class="auth-error" hidden></p>
+    </div>
 
     <p id="profileError" class="auth-error" hidden></p>
     <p id="profileSuccess" class="auth-success" hidden></p>
@@ -580,6 +588,13 @@
     <p id="viewModalPoints" class="view-modal-date" style="margin-top:-12px;" hidden></p>
     <div class="view-modal-description-label">Description</div>
     <p id="viewModalDescription" class="view-modal-description"></p>
+    <div id="viewModalAdmin" hidden>
+      <div class="view-modal-description-label">Points (admin)</div>
+      <div style="display:flex; gap:8px;">
+        <input id="viewModalPointsInput" type="number" min="0" step="1" inputmode="numeric" class="friend-search-input">
+        <button type="button" id="viewModalPointsSave" class="btn btn-primary btn-sm">Enregistrer</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -636,6 +651,19 @@
   // =====================================================================
 
   const LOCAL_KEY = 'pokestar_identity_v1';
+
+  // ---------- mode admin ----------
+  // Protection légère (pseudo + code) côté navigateur : pratique entre amis, mais PAS une vraie sécurité côté serveur.
+  const ADMIN_PSEUDO = 'leratdestars';
+  const ADMIN_CODE_HASH = '25fa864af36efd2621cdca56cf289888e34e362286dd50bc091317861af804f5';
+  const ADMIN_KEY = 'pokestar_admin_v1';
+  let isAdmin = false;
+  function isAdminPseudo(pseudo){ return normalizeName(pseudo) === ADMIN_PSEUDO; }
+  function adminActive(){ return isAdmin && !!currentUser && isAdminPseudo(currentUser.pseudo); }
+  async function adminHash(code){
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('pokestar-admin-v1:' + code));
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
 
   const AVATAR_GRADIENTS = [
     ['#FF2E9A','#7C4DFF'], ['#2EE6FF','#7C4DFF'], ['#FFD23F','#FF2E9A'], ['#7C4DFF','#2EE6FF'],
@@ -814,6 +842,7 @@
 
   function logIn(user){
     currentUser = user;
+    try{ isAdmin = isAdminPseudo(user.pseudo) && localStorage.getItem(ADMIN_KEY) === ADMIN_CODE_HASH; }catch(e){ isAdmin = false; }
     localStorage.setItem(LOCAL_KEY, JSON.stringify({ uid: user.uid, pseudo: user.pseudo }));
     document.getElementById('avatarInitials').textContent = getInitials(currentUser.pseudo);
     document.getElementById('headerActions').hidden = false;
@@ -845,6 +874,8 @@
   function logOut(){
     cleanupListeners();
     currentUser = null;
+    isAdmin = false;
+    try{ localStorage.removeItem(ADMIN_KEY); }catch(e){}
     localStorage.removeItem(LOCAL_KEY);
     document.getElementById('headerActions').hidden = true;
     document.getElementById('pseudoInput').value = '';
@@ -1044,7 +1075,43 @@
     document.getElementById('profilePseudo').value = currentUser.pseudo;
     document.getElementById('profileError').hidden = true;
     document.getElementById('profileSuccess').hidden = true;
+    document.getElementById('adminError').hidden = true;
+    document.getElementById('adminCodeInput').value = '';
+    refreshAdminUI();
     document.getElementById('profileModalOverlay').hidden = false;
+  });
+  function refreshAdminUI(){
+    document.getElementById('adminBlock').hidden = !(currentUser && isAdminPseudo(currentUser.pseudo));
+    document.getElementById('adminLocked').hidden = adminActive();
+    document.getElementById('adminUnlocked').hidden = !adminActive();
+  }
+  document.getElementById('adminUnlockBtn').addEventListener('click', async () => {
+    const err = document.getElementById('adminError');
+    const code = document.getElementById('adminCodeInput').value.trim();
+    try{
+      const h = await adminHash(code);
+      if(h === ADMIN_CODE_HASH && currentUser && isAdminPseudo(currentUser.pseudo)){
+        isAdmin = true;
+        try{ localStorage.setItem(ADMIN_KEY, h); }catch(e){}
+        err.hidden = true;
+        document.getElementById('adminCodeInput').value = '';
+        refreshAdminUI();
+        showToast('Mode admin activé');
+      }else{
+        err.textContent = 'Code incorrect.';
+        err.hidden = false;
+      }
+    }catch(e){
+      console.error('admin hash error:', e);
+      err.textContent = "Impossible de vérifier le code (le site doit être ouvert en https).";
+      err.hidden = false;
+    }
+  });
+  document.getElementById('adminLockBtn').addEventListener('click', () => {
+    isAdmin = false;
+    try{ localStorage.removeItem(ADMIN_KEY); }catch(e){}
+    refreshAdminUI();
+    showToast('Mode admin désactivé');
   });
   document.getElementById('profileModalClose').addEventListener('click', () => {
     document.getElementById('profileModalOverlay').hidden = true;
@@ -1082,77 +1149,6 @@
     localStorage.setItem(LOCAL_KEY, JSON.stringify({ uid: currentUser.uid, pseudo: currentUser.pseudo }));
     document.getElementById('avatarInitials').textContent = getInitials(newPseudo);
     showProfileSuccess('Pseudo mis à jour !');
-  });
-
-  document.getElementById('recalcPointsBtn').addEventListener('click', async () => {
-    const btn = document.getElementById('recalcPointsBtn');
-    const status = document.getElementById('recalcStatus');
-    const toRecalc = starsCache.slice();
-    if(toRecalc.length === 0){
-      status.hidden = false;
-      status.textContent = "Tu n'as encore aucune star à recalculer.";
-      return;
-    }
-    btn.disabled = true;
-    status.hidden = false;
-    let done = 0;
-    for(const star of toRecalc){
-      status.textContent = `Recalcul en cours... (${done + 1}/${toRecalc.length}) ${star.fullName}`;
-      try{
-        const { views, langCount } = await lookupForStar(star);
-        const { points } = computePoints(views, langCount, star.fullName);
-        const pointsSource = (views || langCount) ? 'wikipedia' : 'default';
-        await starsCollection.doc(star.id).update({ points, pointsSource, metricValue: views, langCount: langCount || null });
-      }catch(err){
-        console.error('Recalc error for', star.fullName, err);
-      }
-      done++;
-    }
-    btn.disabled = false;
-    status.textContent = `Terminé : ${done} star(s) recalculée(s).`;
-    showToast('Recalcul des points terminé');
-  });
-
-  document.getElementById('recalcAllBtn').addEventListener('click', async () => {
-    const btn = document.getElementById('recalcAllBtn');
-    const status = document.getElementById('recalcAllStatus');
-    btn.disabled = true;
-    status.hidden = false;
-    status.textContent = 'Récupération de toutes les stars...';
-
-    let allStars = [];
-    try{
-      const snap = await starsCollection.get();
-      allStars = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    }catch(err){
-      console.error(err);
-      status.textContent = "Impossible de récupérer les stars (vérifie les règles Firestore).";
-      btn.disabled = false;
-      return;
-    }
-
-    if(allStars.length === 0){
-      status.textContent = 'Aucune star trouvée dans la base.';
-      btn.disabled = false;
-      return;
-    }
-
-    let done = 0;
-    for(const star of allStars){
-      status.textContent = `Recalcul global... (${done + 1}/${allStars.length}) ${star.fullName} — ${star.ownerPseudo || '?'}`;
-      try{
-        const { views, langCount } = await lookupForStar(star);
-        const { points } = computePoints(views, langCount, star.fullName);
-        const pointsSource = (views || langCount) ? 'wikipedia' : 'default';
-        await starsCollection.doc(star.id).update({ points, pointsSource, metricValue: views, langCount: langCount || null });
-      }catch(err){
-        console.error('Recalc error for', star.fullName, err);
-      }
-      done++;
-    }
-    btn.disabled = false;
-    status.textContent = `Terminé : ${done} star(s) recalculée(s), tous utilisateurs confondus.`;
-    showToast('Recalcul global terminé');
   });
 
   // ---------- friends: search & requests ----------
@@ -1245,9 +1241,13 @@
     }
   }
 
+  let viewingStarId = null;
   function openViewModal(id){
     const star = currentFriendStars.find(s => s.id === id);
     if(!star) return;
+    viewingStarId = id;
+    document.getElementById('viewModalAdmin').hidden = !adminActive();
+    if(adminActive()) document.getElementById('viewModalPointsInput').value = star.points || 0;
     const gradient = hashGradient(star.fullName);
     document.getElementById('viewModalPhoto').src = star.photoUrl || generateInitialsAvatar(star.fullName, gradient);
     document.getElementById('viewModalName').textContent = star.fullName;
@@ -1274,6 +1274,22 @@
     }
     document.getElementById('viewModalOverlay').hidden = false;
   }
+  document.getElementById('viewModalPointsSave').addEventListener('click', async () => {
+    if(!adminActive() || !viewingStarId) return;
+    const p = parseInt(document.getElementById('viewModalPointsInput').value, 10);
+    if(isNaN(p) || p < 0 || p > 100000){ showToast('Points invalides'); return; }
+    try{
+      await starsCollection.doc(viewingStarId).update({ points: p, pointsSource: 'admin' });
+      const star = currentFriendStars.find(s => s.id === viewingStarId);
+      if(star){ star.points = p; star.pointsSource = 'admin'; }
+      renderGenericGallery(currentFriendStars, 'friendGalleryContent', 'friendGalleryEmpty', 'view');
+      openViewModal(viewingStarId);
+      showToast('Points mis à jour');
+    }catch(err){
+      console.error('admin points error:', err);
+      showToast("Impossible de modifier les points");
+    }
+  });
   document.getElementById('viewModalClose').addEventListener('click', () => {
     document.getElementById('viewModalOverlay').hidden = true;
   });
@@ -1296,13 +1312,6 @@
     document.getElementById('addForm').reset();
     document.getElementById('metDate').value = new Date().toISOString().slice(0,10);
     hideManualZone();
-  }
-
-  // Recalcul : on n'invente jamais de fiche Wikipédia pour une star qui n'en avait pas.
-  async function lookupForStar(star){
-    if(star.wikiTitle) return lookupWikipedia(star.fullName, star.wikiTitle);
-    if(star.pointsSource === 'wikipedia') return lookupWikipedia(star.fullName);   // anciennes stars, avant les suggestions
-    return { photoUrl:null, views:null, langCount:null };
   }
 
   async function saveStar(star){
@@ -1548,7 +1557,7 @@
 
   // ---------- wikipedia (photo + popularité) ----------
   // exactTitle : page Wikipédia choisie par l'utilisateur dans les suggestions (aucun rapprochement automatique).
-  // Sans exactTitle, on garde l'ancienne recherche floue (utilisée uniquement pour les anciennes stars au recalcul).
+  // Sans exactTitle, on garde l'ancienne recherche floue (plus utilisée aujourd'hui).
   async function lookupWikipedia(query, exactTitle = null){
     try{
       let title = exactTitle;
@@ -1746,8 +1755,17 @@
     const gradient = hashGradient(star.fullName);
     document.getElementById('modalPhoto').src = star.photoUrl || generateInitialsAvatar(star.fullName, gradient);
 
-    const sourceLabel = star.pointsSource === 'wikipedia' ? ' (Wikipédia)' : star.pointsSource === 'default' ? ' (par défaut)' : '';
-    document.getElementById('editPoints').value = star.points > 0 ? `${star.points} pts${sourceLabel}` : 'Aucun point';
+    const sourceLabel = star.pointsSource === 'wikipedia' ? ' (Wikipédia)' : star.pointsSource === 'default' ? ' (par défaut)' : star.pointsSource === 'admin' ? ' (admin)' : '';
+    const pointsInput = document.getElementById('editPoints');
+    if(adminActive()){
+      pointsInput.type = 'number'; pointsInput.min = '0'; pointsInput.step = '1'; pointsInput.inputMode = 'numeric';
+      pointsInput.readOnly = false;
+      pointsInput.value = star.points || 0;
+    }else{
+      pointsInput.type = 'text';
+      pointsInput.readOnly = true;
+      pointsInput.value = star.points > 0 ? `${star.points} pts${sourceLabel}` : 'Aucun point';
+    }
 
     document.getElementById('modalOverlay').hidden = false;
   }
@@ -1779,6 +1797,14 @@
       description: document.getElementById('editDescription').value.trim()
     };
     if(editingPhotoOverride) updates.photoUrl = editingPhotoOverride;
+    if(adminActive()){
+      const p = parseInt(document.getElementById('editPoints').value, 10);
+      const current = starsCache.find(s => s.id === editingId);
+      if(!isNaN(p) && p >= 0 && p <= 100000 && (!current || current.points !== p)){
+        updates.points = p;
+        updates.pointsSource = 'admin';
+      }
+    }
 
     await starsCollection.doc(editingId).update(updates);
     closeModal();
